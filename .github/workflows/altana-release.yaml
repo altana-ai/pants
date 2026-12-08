@@ -7,7 +7,11 @@
 # What is needed is exactly the artifact scie-pants asks for by name through
 # PANTS_BOOTSTRAP_URLS: `pants.<version>-cp<tag>-<platform>.pex`. The interpreter tag is a
 # property of the release rather than of the version (2.30/2.31 shipped cp311, 2.32/2.33
-# ship cp314), so it is read back off the built PEX instead of hardcoded.
+# ship cp314, 2.34 ships free-threaded cp314t), so it is read back off the built PEX instead
+# of hardcoded.
+#
+# Only the free-threaded PEX is built: it is what scie-pants asks for unless
+# `pants_free_threaded = false`, and the agent AMI bake expects one ABI per release.
 #
 # Three platforms, because all three are places Pants is run here: linux_x86_64 for the
 # Buildkite agents, linux_aarch64 for Coder workspaces, darwin_arm64 for laptops. A missing
@@ -75,12 +79,19 @@ jobs:
           echo "/opt/python/cp312-cp312/bin" >> $GITHUB_PATH
           echo "/opt/python/cp313-cp313/bin" >> $GITHUB_PATH
           echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
+          echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
 
       - name: Install rustup
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh
           sh /tmp/rustup.sh -y --default-toolchain none
           echo "${HOME}/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Select the free-threaded interpreter
+        run: |
+          # `./pants` builds the engine for `$PY`, and the wheels must match the scie's CPython.
+          echo "PY=$(command -v python3.14t)" >> "$GITHUB_ENV"
+          echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[free-threaded]==3.14.*']" >> "$GITHUB_ENV"
 
       - name: Install protoc
         run: |
@@ -108,13 +119,13 @@ jobs:
           # Pants runs science in a sandbox that drops env vars not listed here, so
           # without this the token never reaches it and the request goes unauthenticated.
           PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: '+["SCIENCE_AUTH_API_GITHUB_COM_BEARER"]'
-        run: ./pants package src/python/pants:pants-pex
+        run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
 
       - name: Name the PEX the way scie-pants asks for it
         id: name
         run: |
           set -euo pipefail
-          PEX=dist/src.python.pants/pants-pex.pex
+          PEX=dist/src.python.pants/pants-pex-cp314t.pex
           PANTS_VER=$(PEX_INTERPRETER=1 $PEX -c "import pants.version;print(pants.version.VERSION)")
           PY_VER=$(PEX_INTERPRETER=1 $PEX -c "import sys;print(f'cp{sys.version_info[0]}{sys.version_info[1]}{sys.abiflags}')")
           PLAT=$(PEX_INTERPRETER=1 $PEX -c "import os;print(f'{os.uname().sysname.lower()}_{os.uname().machine.lower()}')")
@@ -122,6 +133,7 @@ jobs:
           # The runner's own arch, not the matrix label: a cross-built PEX under the wrong
           # name is the failure that looks like a working release until someone runs it.
           test "$PLAT" = "${{ matrix.platform }}"
+          test "$PY_VER" = cp314t
           mv "$PEX" "dist/src.python.pants/$PEX_FILENAME"
           echo "filename=$PEX_FILENAME" | tee -a "$GITHUB_OUTPUT"
 
@@ -172,6 +184,12 @@ jobs:
             3.12
             3.13
             3.14
+            3.14t
+
+      - name: Select the free-threaded interpreter
+        run: |
+          echo "PY=$(command -v python3.14t)" >> "$GITHUB_ENV"
+          echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS=['CPython[free-threaded]==3.14.*']" >> "$GITHUB_ENV"
 
       - name: Install protoc
         run: |
@@ -202,18 +220,19 @@ jobs:
           # Pants runs science in a sandbox that drops env vars not listed here, so
           # without this the token never reaches it and the request goes unauthenticated.
           PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: '+["SCIENCE_AUTH_API_GITHUB_COM_BEARER"]'
-        run: ./pants package src/python/pants:pants-pex
+        run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
 
       - name: Name the PEX the way scie-pants asks for it
         id: name
         run: |
           set -euo pipefail
-          PEX=dist/src.python.pants/pants-pex.pex
+          PEX=dist/src.python.pants/pants-pex-cp314t.pex
           PANTS_VER=$(PEX_INTERPRETER=1 $PEX -c "import pants.version;print(pants.version.VERSION)")
           PY_VER=$(PEX_INTERPRETER=1 $PEX -c "import sys;print(f'cp{sys.version_info[0]}{sys.version_info[1]}{sys.abiflags}')")
           PLAT=$(PEX_INTERPRETER=1 $PEX -c "import os;print(f'{os.uname().sysname.lower()}_{os.uname().machine.lower()}')")
           PEX_FILENAME=pants.$PANTS_VER-$PY_VER-$PLAT.pex
           test "$PLAT" = "darwin_arm64"
+          test "$PY_VER" = cp314t
           mv "$PEX" "dist/src.python.pants/$PEX_FILENAME"
           echo "filename=$PEX_FILENAME" | tee -a "$GITHUB_OUTPUT"
 
@@ -253,7 +272,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
-          python-version: "3.14"
+          python-version: "3.14t"
 
       - uses: actions/download-artifact@448e3f862ab3ef47aa50ff917776823c9946035b # v6.0.0
         with:
@@ -264,13 +283,13 @@ jobs:
         run: |
           set -euo pipefail
           PEX=$(ls "$PWD"/pexes/*.pex)
-          EXPECTED=$(basename "$PEX" | sed -E 's/^pants\.(.*)-cp[0-9]+-darwin_arm64\.pex$/\1/')
+          EXPECTED=$(basename "$PEX" | sed -E 's/^pants\.(.*)-cp[0-9]+t?-darwin_arm64\.pex$/\1/')
           # Pants needs a build root, so run from an empty repo with only a pants.toml.
           mkdir repo && cd repo
           printf '[GLOBAL]\npants_version = "%s"\n' "$EXPECTED" > pants.toml
           # Pants refuses to run outside the scie-pants launcher unless NO_SCIE_WARNING
           # is set (pants_runner.py). The launcher sets it; a bare PEX run must too.
-          ACTUAL=$(NO_SCIE_WARNING=true python3.14 "$PEX" --no-pantsd --version)
+          ACTUAL=$(NO_SCIE_WARNING=true python3.14t "$PEX" --no-pantsd --version)
           echo "expected $EXPECTED, got $ACTUAL"
           test "$ACTUAL" = "$EXPECTED"
 
