@@ -5,12 +5,15 @@ import threading
 
 import pytest
 
+import pants.core.environments.rules
+from pants.core.environments.target_types import EnvironmentTarget
 from pants.engine.unions import UnionMembership, UnionRule
 from pants.option.errors import OptionsError
-from pants.option.option_types import BoolOption, StrListOption
+from pants.option.option_types import BoolOption, StrListOption, StrOption
 from pants.option.option_value_container import OptionValueContainer
 from pants.option.options import Options
 from pants.option.subsystem import Subsystem
+from pants.testutil.option_util import create_option_value_container
 
 
 def test_scope_existence() -> None:
@@ -140,3 +143,28 @@ def test_rules_memo_is_published_once_under_concurrency() -> None:
 
     assert gated_rules[0] is published
     assert Concurrent.rules() is published
+
+
+def test_environment_override_applies_after_base_value_is_cached(monkeypatch) -> None:
+    class EnvSensitive(Subsystem):
+        options_scope = "env-sensitive"
+        help = "An environment-aware option."
+
+        class EnvironmentAware(Subsystem.EnvironmentAware):
+            prop = StrOption("--opt", default="base", help="")
+
+    overrides = iter(["override", None, "override"])
+    monkeypatch.setattr(
+        pants.core.environments.rules,
+        "resolve_environment_sensitive_option",
+        lambda name, subsystem: next(overrides),
+    )
+
+    env_aware = EnvSensitive.EnvironmentAware()
+    env_aware.options = create_option_value_container(opt="base")
+    env_aware.env_tgt = EnvironmentTarget(None, None)
+
+    assert env_aware.prop == "override"
+    assert "prop" in vars(env_aware)
+    assert env_aware.prop == "base"
+    assert env_aware.prop == "override"

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import threading
 import unittest.mock
 from enum import Enum
 from types import SimpleNamespace
@@ -39,6 +40,7 @@ from pants.option.option_types import (
     collect_options_info,
 )
 from pants.option.subsystem import Subsystem
+from pants.testutil.option_util import create_option_value_container
 
 if TYPE_CHECKING:
     from mypy_typing_asserts import assert_type
@@ -474,3 +476,120 @@ def test_property_types() -> None:
 
         assert_type["bool"](my_subsystem.skip_opt)
         assert_type["tuple[str, ...]"](my_subsystem.args_opt)
+
+
+class _CachedOptions(Subsystem):
+    options_scope = "cached-options"
+    help = "Options read through the descriptor."
+
+    prop = StrListOption("--opt", help="")
+    maybe = StrOption("--maybe", default=None, help="")
+
+
+def test_option_value_is_cached_on_instance() -> None:
+    subsystem = _CachedOptions(create_option_value_container(opt=["a", "b"], maybe=None))
+    first = subsystem.prop
+    assert first == ("a", "b")
+    assert subsystem.prop is first
+    assert "prop" in vars(subsystem)
+
+    assert subsystem.maybe is None
+    assert subsystem.maybe is None
+    assert "maybe" in vars(subsystem)
+
+    other = _CachedOptions(create_option_value_container(opt=["c"], maybe="m"))
+    assert other.prop == ("c",)
+    assert other.maybe == "m"
+    assert subsystem.prop == ("a", "b")
+
+
+def test_option_value_not_cached_for_mutable_options() -> None:
+    options = SimpleNamespace(opt=["a"])
+
+    class Mutable(Subsystem):
+        def __init__(self):
+            self.options = options
+
+        prop = StrListOption("--opt", help="")
+
+    subsystem = Mutable()
+    assert subsystem.prop == ("a",)
+    options.opt = ["b"]
+    assert subsystem.prop == ("b",)
+    assert "prop" not in vars(subsystem)
+
+
+def test_option_cache_does_not_shadow_other_attributes() -> None:
+    class Overriding(_CachedOptions):
+        def prop(self):
+            return super().prop
+
+    overriding = Overriding(create_option_value_container(opt=["a"], maybe=None))
+    assert overriding.prop() == ("a",)
+    assert overriding.prop() == ("a",)
+    assert "prop" not in vars(overriding)
+
+    shared = StrOption("--opt", default=None, help="")
+
+    class A(Subsystem):
+        options_scope = "a"
+        help = ""
+        x = shared
+
+        def y(self) -> str:
+            return "method"
+
+    class B(Subsystem):
+        options_scope = "b"
+        help = ""
+        y = shared
+
+    a = A(create_option_value_container(opt="value"))
+    assert a.x == "value"
+    assert a.y() == "method"
+    assert a.x == "value"
+    assert a.y() == "method"
+
+
+def test_option_cache_skips_overridden_get() -> None:
+    class Upper(StrOption):
+        def __get__(self, obj, objtype):
+            value = super().__get__(obj, objtype)
+            return value.upper() if isinstance(value, str) else value
+
+    class Demo(Subsystem):
+        options_scope = "demo"
+        help = "demo"
+
+        shout = Upper("--shout", default="x", help="")
+
+    demo = Demo(create_option_value_container(shout="quiet"))
+    assert [demo.shout, demo.shout, demo.shout] == ["QUIET", "QUIET", "QUIET"]
+    assert "shout" not in vars(demo)
+
+
+def test_option_cache_concurrent_first_read_smoke() -> None:
+    """Many threads making the first read at once all succeed and agree.
+
+    Racing first reads store equal values, so this cannot tell which store won.
+    """
+    subsystem = _CachedOptions(create_option_value_container(opt=["a", "b", "c"], maybe=None))
+    thread_count = 8
+    barrier = threading.Barrier(thread_count)
+    results: list[tuple[str, ...]] = []
+    lock = threading.Lock()
+
+    def read() -> None:
+        barrier.wait(timeout=60)
+        value = subsystem.prop
+        with lock:
+            results.append(value)
+
+    threads = [threading.Thread(target=read) for _ in range(thread_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert results == [("a", "b", "c")] * thread_count
+    assert subsystem.prop == ("a", "b", "c")

@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Any, Generic, TypeVar, Union, cast, overload
 
 from pants.option import custom_types
+from pants.option.option_value_container import OptionValueContainer
 from pants.util.docutil import bin_name
 from pants.util.strutil import softwrap
 
@@ -74,6 +75,7 @@ class _OptionBase(Generic[_OptT, _DefaultT]):
     """
 
     _flag_names: tuple[str, ...] | None
+    _attr_name: str | None
     _default: _MaybeDynamicT[_DefaultT]
     _help: _HelpT
     _register_if: _RegisterIfFuncT
@@ -138,6 +140,7 @@ class _OptionBase(Generic[_OptT, _DefaultT]):
         """
         self = super().__new__(cls)
         self._flag_names = (flag_name,) if flag_name else None
+        self._attr_name = None
         self._default = default
         self._help = help
         self._register_if = register_if or (lambda cls: True)
@@ -160,6 +163,7 @@ class _OptionBase(Generic[_OptT, _DefaultT]):
         return self
 
     def __set_name__(self, owner, name) -> None:
+        self._attr_name = name
         if self._flag_names is None:
             kebab_name = name.strip("_").replace("_", "-")
             self._flag_names = (f"--{kebab_name}",)
@@ -171,6 +175,12 @@ class _OptionBase(Generic[_OptT, _DefaultT]):
     # Subclasses can override if necessary
     def _convert_(self, val: Any) -> _OptT:
         return cast("_OptT", val)
+
+    def _is_class_attr(self, objtype: type, name: str) -> bool:
+        for klass in objtype.__mro__:
+            if name in klass.__dict__:
+                return klass.__dict__[name] is self
+        return False
 
     def get_flag_options(self, subsystem_cls) -> dict:
         rh = "removal_hint"
@@ -201,10 +211,24 @@ class _OptionBase(Generic[_OptT, _DefaultT]):
                 return OptionInfo(self._flag_names, self.get_flag_options(objtype))
             return None
         long_name = self._flag_names[-1]
-        option_value = getattr(obj.options, long_name[2:].replace("-", "_"))
-        if option_value is None:
-            return None
-        return self._convert_(option_value)
+        options = obj.options
+        option_value = getattr(options, long_name[2:].replace("-", "_"))
+        value = None if option_value is None else self._convert_(option_value)
+        attr_name = self._attr_name
+        # Rules read options inside per-target loops, and each read through this descriptor
+        # repeats a failed attribute lookup on the container and a conversion. Because this
+        # descriptor defines no `__set__`, an instance attribute of the same name shadows it, so
+        # storing the value there turns later reads into plain attribute loads. The stored value
+        # cannot go stale: the container is frozen and `options` is bound once per instance. A
+        # subclass that overrides `__get__` is never cached, as later reads would skip its override.
+        if (
+            attr_name is not None
+            and type(self).__get__ is _OptionBase.__get__
+            and type(options) is OptionValueContainer
+            and self._is_class_attr(type(obj), attr_name)
+        ):
+            obj.__dict__[attr_name] = value
+        return value
 
 
 # The type of the list members.
