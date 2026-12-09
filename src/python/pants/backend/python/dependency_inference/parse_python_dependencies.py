@@ -126,27 +126,28 @@ async def parse_python_dependencies(
         NativeDependenciesRequest(stripped_sources.snapshot.digest)
     )
 
+    string_imports = python_infer_subsystem.string_imports
+    string_import_ignore = python_infer_subsystem.string_import_ignore
+    string_imports_min_dots = python_infer_subsystem.string_imports_min_dots
+    assets = python_infer_subsystem.assets
+    assets_min_slashes = python_infer_subsystem.assets_min_slashes
+
     path_to_deps = {}
     for path, native_result in native_results.path_to_deps.items():
         imports = dict(native_result.imports)
-        assets = set()
+        asset_paths = set()
 
-        if python_infer_subsystem.string_imports or python_infer_subsystem.assets:
+        if string_imports or assets:
             for string, line in native_result.string_candidates.items():
                 if (
-                    python_infer_subsystem.string_imports
-                    and not _is_ignored_string_import(
-                        string, python_infer_subsystem.string_import_ignore
-                    )
-                    and string.count(".") >= python_infer_subsystem.string_imports_min_dots
+                    string_imports
+                    and not _is_ignored_string_import(string, string_import_ignore)
+                    and string.count(".") >= string_imports_min_dots
                     and all(part.isidentifier() for part in string.split("."))
                 ):
                     imports.setdefault(string, (line, True))
-                if (
-                    python_infer_subsystem.assets
-                    and string.count("/") >= python_infer_subsystem.assets_min_slashes
-                ):
-                    assets.add(string)
+                if assets and string.count("/") >= assets_min_slashes:
+                    asset_paths.add(string)
 
         explicit_deps = dict(native_result.explicit_dependencies)
 
@@ -154,7 +155,7 @@ async def parse_python_dependencies(
             ParsedPythonImports(
                 (key, ParsedPythonImportInfo(*value)) for key, value in imports.items()
             ),
-            ParsedPythonAssetPaths(sorted(assets)),
+            ParsedPythonAssetPaths(sorted(asset_paths)),
             ExplicitPythonDependencies(FrozenDict(explicit_deps)),
         )
     return PythonFilesDependencies(FrozenDict(path_to_deps))
