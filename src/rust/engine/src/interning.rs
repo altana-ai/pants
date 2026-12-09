@@ -32,28 +32,42 @@ use crate::python::{Key, TypeId};
 ///      avoided doing this so far because it would hide a relatively expensive operation behind
 ///      those usually-inexpensive traits).
 ///
-/// To avoid deadlocks, methods of Interns require that the GIL is held, and then explicitly release
-/// it before acquiring inner locks. That way we can guarantee that these locks are always acquired
-/// before the GIL (Value equality in particular might re-acquire it).
+/// Interning takes no Rust locks: it relies on each shard's `setdefault` being a single dict
+/// operation (see `key_insert`), so any number of threads attached to Python may intern at once.
 ///
 pub struct Interns {
-    // A mapping between Python objects and integer ids.
-    keys: Py<PyDict>,
+    // Mappings between Python objects and integer ids, sharded by Python hash. On free-threaded
+    // builds each dict has its own mutex, so a single dict would serialize every engine thread that
+    // interns a value. Equal values have equal hashes, so they always land in the same shard.
+    shards: Box<[Py<PyDict>]>,
     id_generator: atomic::AtomicU64,
 }
+
+const SHARD_BITS: u32 = 6;
 
 impl Interns {
     pub fn new() -> Self {
         Self {
-            keys: Python::attach(|py| PyDict::new(py).unbind()),
+            shards: Python::attach(|py| {
+                (0..1 << SHARD_BITS)
+                    .map(|_| PyDict::new(py).unbind())
+                    .collect()
+            }),
             id_generator: atomic::AtomicU64::default(),
         }
+    }
+
+    fn shard(&self, v: &Bound<'_, PyAny>) -> PyResult<&Py<PyDict>> {
+        // The top bits of the hashes of small ints and of identity-hashed objects barely vary, so
+        // mix all the bits into them before taking the top ones.
+        let mixed = (v.hash()? as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        Ok(&self.shards[(mixed >> (64 - SHARD_BITS)) as usize])
     }
 
     pub fn key_insert(&self, py: Python, v: Py<PyAny>) -> PyResult<Key> {
         let (id, type_id): (u64, TypeId) = {
             let v = v.bind(py);
-            let keys = self.keys.bind(py);
+            let keys = self.shard(v)?.bind(py);
             // `setdefault` is a single dict operation, so the check-and-assign is atomic on
             // free-threaded builds (a separate get-then-set lets two threads mint distinct ids
             // for equal values, breaking Key's id-based equality). A lost race only wastes an id.
@@ -65,5 +79,91 @@ impl Interns {
         };
 
         Ok(Key::new(id, type_id, v.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Barrier;
+
+    use pyo3::prelude::*;
+    use pyo3::types::{PyString, PyTuple};
+
+    use super::Interns;
+    use crate::python::Key;
+
+    const THREADS: usize = 16;
+    const DISTINCT: i64 = 256;
+
+    /// Fresh objects on every call, so threads intern equal values that are never the same object.
+    /// The last three (`1`, `1.0`, `True`) are equal to each other; every other pair is unequal,
+    /// including `-1` and `-2`, which share a Python hash.
+    fn values(py: Python<'_>) -> Vec<Bound<'_, PyAny>> {
+        let mut values = Vec::new();
+        for i in 0..DISTINCT {
+            values.push(PyString::new(py, &format!("value-{i}")).into_any());
+            values.push(
+                (1_000_000_000_000 + i)
+                    .into_pyobject(py)
+                    .unwrap()
+                    .into_any(),
+            );
+            values.push(
+                PyTuple::new(
+                    py,
+                    [
+                        i.into_pyobject(py).unwrap().into_any(),
+                        PyString::new(py, "t").into_any(),
+                    ],
+                )
+                .unwrap()
+                .into_any(),
+            );
+        }
+        values.push((-1_i64).into_pyobject(py).unwrap().into_any());
+        values.push((-2_i64).into_pyobject(py).unwrap().into_any());
+        values.push(1_i64.into_pyobject(py).unwrap().into_any());
+        values.push(1.0_f64.into_pyobject(py).unwrap().into_any());
+        values.push(true.into_pyobject(py).unwrap().to_owned().into_any());
+        values
+    }
+
+    #[test]
+    fn equal_values_interned_concurrently_share_one_id() {
+        Python::initialize();
+        let interns = Interns::new();
+        let barrier = Barrier::new(THREADS);
+
+        let per_thread: Vec<Vec<Key>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        Python::attach(|py| {
+                            let values = values(py);
+                            py.detach(|| barrier.wait());
+                            values
+                                .into_iter()
+                                .map(|v| interns.key_insert(py, v.unbind()).unwrap())
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        let first = &per_thread[0];
+        for keys in &per_thread[1..] {
+            assert!(
+                keys == first,
+                "equal values got different ids on different threads"
+            );
+        }
+
+        let (unequal, family) = first.split_at(first.len() - 3);
+        assert_eq!(unequal.iter().collect::<HashSet<_>>().len(), unequal.len());
+        assert!(family[0] == family[1] && family[1] == family[2]);
+        assert!(!unequal.contains(&family[0]));
     }
 }
