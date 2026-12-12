@@ -318,9 +318,12 @@ jobs:
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "${{ github.repository }}" --clobber pexes/*.pex
           else
+            # Without --target a new tag is cut from the default branch, not from the
+            # commit these PEXes were built from.
             gh release create "$TAG" \
               --repo "${{ github.repository }}" \
               --title "$TAG" \
+              --target "${{ github.sha }}" \
               --notes "Altana fork build. Bootstrap PEXes named as scie-pants requests them through PANTS_BOOTSTRAP_URLS." \
               pexes/*.pex
           fi
