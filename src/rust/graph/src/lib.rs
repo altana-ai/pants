@@ -13,7 +13,7 @@ use std::hash::RandomState;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fixedbitset::FixedBitSet;
 use fnv::{FnvHashMap as HashMap, FnvHashSet as HashSet};
@@ -477,12 +477,22 @@ impl<N: Node> Graph<N> {
     ///
     /// Uses a `Weak` reference to the Graph to detect when the sender has shut down.
     ///
+    /// Each pass holds the graph lock that every node request also takes, and its cost grows with
+    /// the number of Running nodes, so on a large graph a fixed cadence would keep the lock for a
+    /// large share of the run. Waiting a multiple of the last pass's duration bounds that share to
+    /// about 1/(1 + CYCLE_CHECK_IDLE_FACTOR), at the cost of reporting a real cycle later.
+    ///
     async fn cycle_check_task(inner: Weak<Mutex<InnerGraph<N>>>) {
+        const MIN_INTERVAL: Duration = Duration::from_millis(500);
+        const CYCLE_CHECK_IDLE_FACTOR: u32 = 20;
+        let mut interval = MIN_INTERVAL;
         loop {
-            sleep(Duration::from_millis(500)).await;
+            sleep(interval).await;
 
             if let Some(inner) = Weak::upgrade(&inner) {
+                let start = Instant::now();
                 inner.lock().terminate_cycles();
+                interval = MIN_INTERVAL.max(start.elapsed() * CYCLE_CHECK_IDLE_FACTOR);
             } else {
                 // We've been shut down.
                 break;
