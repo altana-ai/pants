@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from enum import Enum
 
 from pants.backend.project_info import dependents
-from pants.backend.project_info.dependents import DependentsRequest, find_dependents
+from pants.backend.project_info.dependents import (
+    DependentsInferenceSubsystem,
+    DependentsRequest,
+    find_dependents,
+)
 from pants.base.build_environment import get_buildroot
 from pants.engine.addresses import Address, Addresses
 from pants.engine.collection import Collection
@@ -17,6 +21,7 @@ from pants.engine.internals.build_files import DELETED_ADDRESS
 from pants.engine.internals.graph import (
     Owners,
     OwnersRequest,
+    find_all_unexpanded_targets,
     find_owners,
     resolve_dependencies,
     resolve_unexpanded_targets,
@@ -24,7 +29,6 @@ from pants.engine.internals.graph import (
 from pants.engine.internals.mapper import SpecsFilter
 from pants.engine.rules import collect_rules, concurrently, implicitly, rule
 from pants.engine.target import (
-    AllUnexpandedTargets,
     AlwaysTraverseDeps,
     Dependencies,
     DependenciesRequest,
@@ -134,7 +138,7 @@ async def _find_dependents_via_forward_bfs(
 async def find_changed_owners(
     request: ChangedRequest,
     specs_filter: SpecsFilter,
-    all_unexpanded_targets: AllUnexpandedTargets,
+    dependents_inference: DependentsInferenceSubsystem,
 ) -> ChangedAddresses:
     no_dependents = request.dependents == DependentsOption.NONE
     owners = await find_owners(
@@ -166,7 +170,13 @@ async def find_changed_owners(
         addr.maybe_convert_to_target_generator() for addr in owners if addr.is_generated_target
     )
 
-    if specs_filter.is_specified and request.dependents == DependentsOption.TRANSITIVE:
+    # The batched Python reverse graph builds the whole map for less than this walk costs, so the
+    # walk only pays off when the map would be built per target.
+    if (
+        specs_filter.is_specified
+        and request.dependents == DependentsOption.TRANSITIVE
+        and not dependents_inference.use_batched_python
+    ):
         # Optimization: instead of building the full reverse dependency graph for ALL targets
         # (which requires resolving dependencies for every target in the repo via
         # map_addresses_to_dependents), we build a restricted forward dependency graph starting
@@ -176,6 +186,9 @@ async def find_changed_owners(
         owners_set = frozenset(addr for addr in owners)
         owners_with_generators = owners_set | frozenset(owner_target_generators)
 
+        # Requested here rather than as a rule parameter, so that runs without dependents do not
+        # enumerate every target.
+        all_unexpanded_targets = await find_all_unexpanded_targets()
         matched_targets = [tgt for tgt in all_unexpanded_targets if specs_filter.matches(tgt)]
         matched_addr_set = frozenset(tgt.address for tgt in matched_targets)
 
