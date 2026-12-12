@@ -431,9 +431,9 @@ impl<R: Rule> RuleGraph<R> {
     /// TODO: It's not clear what is preventing `Node` implementations from ending up with non-Inner
     /// entries, but it would be good to make it typesafe instead.
     ///
-    pub fn edges_for_inner(&self, entry: &Entry<R>) -> Option<RuleEdges<R>> {
+    pub fn edges_for_inner(&self, entry: &Entry<R>) -> Option<&RuleEdges<R>> {
         if let Entry::WithDeps(e) = entry {
-            self.rule_dependency_edges.get(e).cloned()
+            self.rule_dependency_edges.get(e)
         } else {
             panic!("not an inner entry! {entry:?}")
         }
