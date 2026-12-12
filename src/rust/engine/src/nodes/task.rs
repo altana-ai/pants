@@ -255,7 +255,7 @@ impl Task {
         let deps = {
             // While waiting for dependencies, mark ourselves blocking.
             let _blocking_token = workunit.blocking();
-            let edges = &context
+            let edges = context
                 .core
                 .rule_graph
                 .edges_for_inner(&self.entry)
