@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 from collections import defaultdict
 from collections.abc import Iterable
@@ -12,6 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from pants.backend.project_info.incremental_dependents import (
+    IncrementalDependents,
     CachedEntry,
     compute_source_fingerprint,
     get_cache_path,
@@ -124,13 +124,13 @@ async def map_addresses_to_dependents(
     dependents_inference: DependentsInferenceSubsystem,
     union_membership: UnionMembership,
     local_environment_name: ChosenLocalEnvironmentName,
+    incremental_dependents: IncrementalDependents,
 ) -> AddressToDependents:
     """Build a reverse dependency map (target -> set of its dependents).
 
-    When incremental mode is enabled via the PANTS_INCREMENTAL_DEPENDENTS environment
-    variable, the forward dependency graph is persisted to disk. On subsequent runs,
-    only targets whose source files have changed need their dependencies re-resolved,
-    dramatically reducing wall time for large repos.
+    When `[incremental-dependents].enabled` is set, the forward dependency graph is persisted
+    to disk. On subsequent runs, only targets whose source files have changed need their
+    dependencies re-resolved, dramatically reducing wall time for large repos.
     """
     # Opt-in fast path: if a backend provides a batched implementation and it can reproduce the
     # per-target result exactly, use it. Otherwise fall back to resolving every target's deps.
@@ -145,7 +145,9 @@ async def map_addresses_to_dependents(
         if maybe.result is not None:
             return maybe.result
 
-    if not os.environ.get("PANTS_INCREMENTAL_DEPENDENTS"):
+    # pantsd runs with a hermetic environment, so an environment-variable gate read here can
+    # never be set under the daemon; the subsystem option reaches it.
+    if not incremental_dependents.enabled:
         # Original behavior: resolve all dependencies from scratch.
         dependencies_per_target = await concurrently(
             resolve_dependencies(

@@ -252,10 +252,9 @@ class TestIncrementalDependentsIntegration:
         args = []
         if transitive:
             args.append("--transitive")
-        env_override = {}
         if incremental:
-            env_override["PANTS_INCREMENTAL_DEPENDENTS"] = "1"
-        result = rule_runner.run_goal_rule(DependentsGoal, args=[*args, *targets], env=env_override)
+            args.append("--incremental-dependents-enabled")
+        result = rule_runner.run_goal_rule(DependentsGoal, args=[*args, *targets])
         return sorted(result.stdout.strip().splitlines()) if result.stdout.strip() else []
 
     def test_incremental_matches_standard_direct(self, rule_runner: RuleRunner) -> None:
@@ -323,13 +322,12 @@ class TestIncrementalDependentsIntegration:
         assert standard == incremental
 
     def test_disabled_by_default(self, rule_runner: RuleRunner) -> None:
-        """When PANTS_INCREMENTAL_DEPENDENTS is not set, standard mode is used."""
+        """When `[incremental-dependents].enabled` is not set, standard mode is used."""
         rule_runner.write_files(
             {
                 "base/BUILD": "tgt()",
                 "leaf/BUILD": "tgt(dependencies=['base'])",
             }
         )
-        # Should work without PANTS_INCREMENTAL_DEPENDENTS
         result = self._run_dependents(rule_runner, ["base"], incremental=False)
         assert result == ["leaf:leaf"]
