@@ -39,6 +39,7 @@ from pants.option.option_value_container import OptionValueContainer
 from pants.option.subsystem import Subsystem
 from pants.util.docutil import doc_url
 from pants.util.frozendict import FrozenDict
+from pants.util.logging import LogLevel
 from pants.util.ordered_set import FrozenOrderedSet
 from pants.util.strutil import help_text
 from pants.vcs.change import ChangedFile, ChangeType
@@ -63,11 +64,15 @@ class ChangedAddresses(Collection[Address]):
     pass
 
 
-async def _find_dependents_via_forward_bfs(
-    seed_targets: list[Target],
-    owners: frozenset[Address],
-    matched_addrs: frozenset[Address],
-) -> FrozenOrderedSet[Address]:
+@dataclass(frozen=True)
+class _ForwardBfsRequest:
+    seed_targets: tuple[Target, ...]
+    owners: frozenset[Address]
+    matched_addrs: frozenset[Address]
+
+
+@rule(desc="Map the filtered targets to their dependents", level=LogLevel.INFO)
+async def _find_dependents_via_forward_bfs(request: _ForwardBfsRequest) -> Addresses:
     """BFS forward from seed_targets, build a reverse dep map, then walk from owners.
 
     This avoids building the full reverse dependency graph for ALL targets in the repo.
@@ -76,9 +81,9 @@ async def _find_dependents_via_forward_bfs(
     targets when filtering for python_test).
     """
     # Phase 1: BFS from seed targets to build forward dependency graph.
-    visited: dict[Address, Target] = {tgt.address: tgt for tgt in seed_targets}
+    visited: dict[Address, Target] = {tgt.address: tgt for tgt in request.seed_targets}
     forward_deps: dict[Address, tuple[Address, ...]] = {}
-    queue: list[Target] = list(seed_targets)
+    queue: list[Target] = list(request.seed_targets)
 
     while queue:
         deps_per_target = await concurrently(
@@ -118,20 +123,22 @@ async def _find_dependents_via_forward_bfs(
     # Phase 3: BFS from owners through the reverse map to find reachable matched targets.
     found: set[Address] = set()
     bfs_visited: set[Address] = set()
-    bfs_queue = [addr for addr in owners if addr in reverse_deps or addr in matched_addrs]
+    bfs_queue = [
+        addr for addr in request.owners if addr in reverse_deps or addr in request.matched_addrs
+    ]
 
     while bfs_queue:
         addr = bfs_queue.pop()
         if addr in bfs_visited:
             continue
         bfs_visited.add(addr)
-        if addr in matched_addrs:
+        if addr in request.matched_addrs:
             found.add(addr)
         for rev_dep in reverse_deps.get(addr, ()):
             if rev_dep not in bfs_visited:
                 bfs_queue.append(rev_dep)
 
-    return FrozenOrderedSet(found)
+    return Addresses(found)
 
 
 @rule
@@ -193,8 +200,12 @@ async def find_changed_owners(
         matched_addr_set = frozenset(tgt.address for tgt in matched_targets)
 
         if matched_targets:
-            dependent_addrs = await _find_dependents_via_forward_bfs(
-                matched_targets, owners_with_generators, matched_addr_set
+            dependent_addrs = FrozenOrderedSet(
+                await _find_dependents_via_forward_bfs(
+                    _ForwardBfsRequest(
+                        tuple(matched_targets), owners_with_generators, matched_addr_set
+                    )
+                )
             )
         else:
             dependent_addrs = FrozenOrderedSet()

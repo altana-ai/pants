@@ -101,6 +101,7 @@ from pants.source.source_root import (
     get_source_roots,
 )
 from pants.util.frozendict import FrozenDict
+from pants.util.logging import LogLevel
 from pants.util.ordered_set import FrozenOrderedSet
 
 # Dependency-inference backends whose edges the batched pass reproduces. A target to which any other
@@ -496,7 +497,7 @@ async def batch_reverse_graph_chunk(
     )
 
 
-@rule(desc="Map all targets to their dependents (batched, first-party Python)")
+@rule(desc="Map all targets to their dependents (batched, first-party Python)", level=LogLevel.INFO)
 async def python_reverse_dependency_graph(
     request: PythonReverseDependencyGraphImpl,
     all_targets: AllUnexpandedTargets,
