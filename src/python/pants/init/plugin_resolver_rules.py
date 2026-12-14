@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from pants.backend.python.util_rules.interpreter_constraints import InterpreterConstraints
@@ -15,6 +16,10 @@ from pants.engine.rules import QueryRule, collect_rules, implicitly, rule
 from pants.init.plugin_resolver import PluginsRequest, ResolvedPluginDistributions
 from pants.option.global_options import GlobalOptions
 from pants.util.logging import LogLevel
+
+# Still on PATH so pip can run what it probes for its user agent and a plugin sdist build can find
+# a compiler.
+_SYSTEM_BIN_DIRS = ("/usr/local/bin", "/usr/bin", "/bin")
 
 
 @rule
@@ -39,10 +44,15 @@ async def resolve_plugins(
         return ResolvedPluginDistributions()
 
     python: PythonExecutable | None = None
+    search_path: tuple[str, ...] | None = None
     if not request.interpreter_constraints:
         python = PythonExecutable.fingerprinted(
             sys.executable, ".".join(map(str, sys.version_info[:3])).encode("utf8")
         )
+        # The inherited PATH is in the process cache key, so a machine or job whose PATH differs
+        # from the one a cached resolve ran under goes back to the index. With `python` pinned,
+        # Pex has no interpreter to search for.
+        search_path = (os.path.dirname(sys.executable), *_SYSTEM_BIN_DIRS)
 
     plugins_pex = await create_venv_pex(
         **implicitly(
@@ -54,6 +64,7 @@ async def resolve_plugins(
                 interpreter_constraints=request.interpreter_constraints or InterpreterConstraints(),
                 additional_args=("--preserve-pip-download-log", "pex-pip-download.log"),
                 description=f"Resolving plugins: {', '.join(req_strings)}",
+                search_path=search_path,
             )
         )
     )

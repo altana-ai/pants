@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import logging
 import site
 import sys
@@ -61,6 +60,7 @@ class PluginResolver:
         self._scheduler_instance: BootstrapScheduler | None = None
         self._interpreter_constraints = interpreter_constraints
         self._inherit_existing_constraints = inherit_existing_constraints
+        self._existing_constraints: tuple[str, ...] | None = None
 
     @property
     def _scheduler(self) -> BootstrapScheduler:
@@ -81,16 +81,9 @@ class PluginResolver:
         if not configured_plugins and not requirements:
             return []
 
-        def to_requirement(d):
-            return f"{d.name}=={d.version}"
-
-        distributions: list[importlib.metadata.Distribution] = []
-        if self._inherit_existing_constraints:
-            distributions = list(find_matching_distributions(None))
-
         request = PluginsRequest(
             self._interpreter_constraints,
-            tuple(to_requirement(dist) for dist in distributions),
+            self._constraints_from_working_set(),
             tuple(requirements),
         )
 
@@ -103,6 +96,21 @@ class PluginResolver:
                 result.append(resolved_plugin_location)
 
         return result
+
+    def _constraints_from_working_set(self) -> tuple[str, ...]:
+        if not self._inherit_existing_constraints:
+            return ()
+        # Snapshotted before the first resolve, because that resolve puts the plugins' own
+        # distributions on `sys.path`. Re-reading the working set on a later call (pantsd resolves
+        # once in `prepare` and again in `LocalPantsRunner.create`) would add them as constraints,
+        # change the process cache key, and pay for a second full network resolve. It would also
+        # pin the previously loaded plugin versions, so changing a plugin's version under a live
+        # pantsd would conflict with itself.
+        if self._existing_constraints is None:
+            self._existing_constraints = tuple(
+                f"{dist.name}=={dist.version}" for dist in find_matching_distributions(None)
+            )
+        return self._existing_constraints
 
     def _resolve_plugins(
         self,
