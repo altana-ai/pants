@@ -220,6 +220,7 @@ class PexRequest(EngineAwareParameter):
     pex_path: tuple[Pex, ...]
     description: str | None = dataclasses.field(compare=False)
     cache_scope: ProcessCacheScope
+    search_path: tuple[str, ...] | None
 
     def __init__(
         self,
@@ -242,6 +243,7 @@ class PexRequest(EngineAwareParameter):
         pex_path: Iterable[Pex] = (),
         description: str | None = None,
         cache_scope: ProcessCacheScope = ProcessCacheScope.SUCCESSFUL,
+        search_path: Iterable[str] | None = None,
     ) -> None:
         """A request to create a PEX from its inputs.
 
@@ -279,6 +281,8 @@ class PexRequest(EngineAwareParameter):
         :param description: A human-readable description to render in the dynamic UI when building
             the Pex.
         :param cache_scope: The cache scope for the underlying pex cli invocation process.
+        :param search_path: Replaces the PATH and interpreter search path of the pex cli
+            invocation. Only for an explicit `python`, which needs no interpreter search.
         """
         object.__setattr__(self, "output_filename", output_filename)
         object.__setattr__(self, "internal_only", internal_only)
@@ -302,6 +306,9 @@ class PexRequest(EngineAwareParameter):
         object.__setattr__(self, "pex_path", tuple(pex_path))
         object.__setattr__(self, "description", description)
         object.__setattr__(self, "cache_scope", cache_scope)
+        object.__setattr__(
+            self, "search_path", tuple(search_path) if search_path is not None else None
+        )
 
         self.__post_init__()
 
@@ -940,6 +947,7 @@ async def build_pex(
             output_directories=[output_chroot],
             concurrency_available=requirements_setup.concurrency_available,
             cache_scope=request.cache_scope,
+            search_path=request.search_path,
         ),
         **implicitly(),
     )

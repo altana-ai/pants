@@ -87,6 +87,9 @@ class PexCliProcess:
     level: LogLevel
     concurrency_available: int
     cache_scope: ProcessCacheScope
+    # Replaces both the PATH and the interpreter search path the environment would supply, so the
+    # process cache key no longer depends on them.
+    search_path: tuple[str, ...] | None
 
     def __init__(
         self,
@@ -103,6 +106,7 @@ class PexCliProcess:
         level: LogLevel = LogLevel.INFO,
         concurrency_available: int = 0,
         cache_scope: ProcessCacheScope = ProcessCacheScope.SUCCESSFUL,
+        search_path: Iterable[str] | None = None,
     ) -> None:
         object.__setattr__(self, "interpreter", interpreter)
         object.__setattr__(self, "subcommand", tuple(subcommand))
@@ -122,6 +126,9 @@ class PexCliProcess:
         object.__setattr__(self, "level", level)
         object.__setattr__(self, "concurrency_available", concurrency_available)
         object.__setattr__(self, "cache_scope", cache_scope)
+        object.__setattr__(
+            self, "search_path", tuple(search_path) if search_path is not None else None
+        )
 
         self.__post_init__()
 
@@ -193,7 +200,11 @@ async def setup_pex_cli_process(
     resolve_args = [
         *cert_args,
         "--python-path",
-        os.pathsep.join(pex_env.interpreter_search_paths),
+        os.pathsep.join(
+            request.search_path
+            if request.search_path is not None
+            else pex_env.interpreter_search_paths
+        ),
     ]
     # All old-style pex runs take the --pip-version flag, but only certain subcommands of the
     # `pex3` console script do. So if invoked with a subcommand, the caller must selectively
@@ -219,6 +230,11 @@ async def setup_pex_cli_process(
     env = {
         **complete_pex_env.environment_dict(python_configured=True),
         **python_native_code.subprocess_env_vars,
+        **(
+            {"PATH": os.pathsep.join(request.search_path)}
+            if request.search_path is not None
+            else {}
+        ),
         **(request.extra_env or {}),
         # If a subcommand is used, we need to use the `pex3` console script.
         **({"PEX_SCRIPT": "pex3"} if request.subcommand else {}),

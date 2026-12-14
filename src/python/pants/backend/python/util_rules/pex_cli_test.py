@@ -52,3 +52,21 @@ def test_pass_global_args_to_pex_cli_subsystem(tmp_path: Path, rule_runner: Rule
         [PexCliProcess(subcommand=(), extra_args=(), description="")],
     )
     assert "--foo=bar --baz --spam=eggs" in proc.argv
+
+
+def test_search_path_replaces_inherited_path(rule_runner: RuleRunner) -> None:
+    def build(search_path: tuple[str, ...] | None, path: str) -> Process:
+        rule_runner.set_options([], env={"PATH": path})
+        return rule_runner.request(
+            Process,
+            [PexCliProcess(subcommand=(), extra_args=(), description="", search_path=search_path)],
+        )
+
+    inherited = build(None, "/job/bin:/usr/bin")
+    assert inherited.argv[inherited.argv.index("--python-path") + 1] == "/job/bin:/usr/bin"
+    assert inherited.env["PATH"].startswith("/job/bin:/usr/bin")
+
+    pinned = build(("/py/bin", "/usr/bin"), "/job/bin:/usr/bin")
+    assert pinned.argv[pinned.argv.index("--python-path") + 1] == "/py/bin:/usr/bin"
+    assert pinned.env["PATH"] == "/py/bin:/usr/bin"
+    assert pinned == build(("/py/bin", "/usr/bin"), "/other/bin:/usr/bin")
