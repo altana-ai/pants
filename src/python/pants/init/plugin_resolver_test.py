@@ -187,6 +187,7 @@ def plugin_resolution(
     inherit_existing_constraints: bool = False,
     use_pypi: bool = False,
     re_resolve_without_repo: bool = False,
+    resolver: str = "pex",
 ):
     @contextmanager
     def provide_chroot(existing: str | None) -> Generator[tuple[str, bool]]:
@@ -240,6 +241,7 @@ def plugin_resolution(
         )
         if not use_pypi:
             env.update(PANTS_PYTHON_REPOS_INDEXES="[]")
+        env.update(PANTS_PLUGINS_RESOLVER=resolver)
 
         if plugins:
             plugin_list = []
@@ -307,12 +309,14 @@ def test_no_plugins(rule_runner: RuleRunner) -> None:
         assert saved_sys_path == sys.path
 
 
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
 @pytest.mark.parametrize("sdist", (False, True), ids=("bdist", "sdist"))
-def test_plugins(rule_runner: RuleRunner, sdist: bool) -> None:
+def test_plugins(rule_runner: RuleRunner, sdist: bool, resolver: str) -> None:
     with plugin_resolution(
         rule_runner,
         plugins=[Plugin("jake", "1.2.3"), Plugin("jane")],
         sdist=sdist,
+        resolver=resolver,
         requirements=["lib==4.5.6"],
     ) as (
         _,
@@ -351,7 +355,8 @@ def test_exact_requirements(rule_runner: RuleRunner, sdist: bool) -> None:
             assert plugin_paths1 == plugin_paths2
 
 
-def test_re_resolve_ignores_loaded_plugins(rule_runner: RuleRunner) -> None:
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
+def test_re_resolve_ignores_loaded_plugins(rule_runner: RuleRunner, resolver: str) -> None:
     # pantsd resolves twice per run with one resolver. The second resolve must not take the
     # plugins the first one loaded as constraints: that changes the request, so it would hit the
     # index again, and with the repo gone it fails.
@@ -360,11 +365,13 @@ def test_re_resolve_ignores_loaded_plugins(rule_runner: RuleRunner) -> None:
         plugins=[Plugin("jake", "1.2.3")],
         inherit_existing_constraints=True,
         re_resolve_without_repo=True,
+        resolver=resolver,
     ):
         assert importlib.metadata.distribution("jake").version == "1.2.3"
 
 
-def test_range_deps(rule_runner: RuleRunner) -> None:
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
+def test_range_deps(rule_runner: RuleRunner, resolver: str) -> None:
     # Test that when a plugin has a range dependency, the active sys.path constrains the
     # resolve to the already-loaded version rather than the highest available version.
     with plugin_resolution(
@@ -373,6 +380,7 @@ def test_range_deps(rule_runner: RuleRunner) -> None:
         existing_distributions=[MockDistribution(name="testdep", version=Version("2.0.0"))],
         available_distributions=[Plugin("testdep", "2.1.0")],
         inherit_existing_constraints=True,
+        resolver=resolver,
     ) as (
         plugin_paths,
         _,
