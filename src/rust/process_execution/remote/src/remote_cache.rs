@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Debug};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fs::{DigestTrie, RelativePath, SymlinkBehavior, directory};
@@ -50,6 +50,9 @@ pub struct RemoteCacheRunnerOptions {
     pub cache_write: bool,
     pub warnings_behavior: RemoteCacheWarningsBehavior,
     pub cache_content_behavior: CacheContentBehavior,
+    /// The minimum time for which every process waits on its cache lookup before also running
+    /// locally. A process with a longer `remote_cache_speculation_delay` keeps its own.
+    pub speculation_delay: Duration,
     pub append_only_caches_base_path: Option<String>,
 }
 
@@ -73,6 +76,7 @@ pub struct CommandRunner {
     cache_read: bool,
     cache_write: bool,
     cache_content_behavior: CacheContentBehavior,
+    speculation_delay: Duration,
     warnings_behavior: RemoteCacheWarningsBehavior,
     read_errors_counter: Arc<Mutex<BTreeMap<String, usize>>>,
     write_errors_counter: Arc<Mutex<BTreeMap<String, usize>>>,
@@ -90,6 +94,7 @@ impl CommandRunner {
             cache_write,
             warnings_behavior,
             cache_content_behavior,
+            speculation_delay,
             append_only_caches_base_path,
         }: RemoteCacheRunnerOptions,
         provider: Arc<dyn ActionCacheProvider + 'static>,
@@ -105,6 +110,7 @@ impl CommandRunner {
             cache_read,
             cache_write,
             cache_content_behavior,
+            speculation_delay,
             warnings_behavior,
             read_errors_counter: Arc::new(Mutex::new(BTreeMap::new())),
             write_errors_counter: Arc::new(Mutex::new(BTreeMap::new())),
@@ -411,6 +417,10 @@ impl CommandRunner {
         }
         .boxed();
 
+        let speculation_delay = self
+            .speculation_delay
+            .max(request.remote_cache_speculation_delay);
+
         // We speculate between reading from the remote cache vs. running locally.
         in_workunit!(
       "remote_cache_read_speculation",
@@ -420,7 +430,7 @@ impl CommandRunner {
           cache_result = &mut cache_read_future => {
             self.handle_cache_read_completed(workunit, cache_lookup_start, cache_result, local_execution_future).await
           }
-          _ = tokio::time::sleep(request.remote_cache_speculation_delay) => {
+          _ = tokio::time::sleep(speculation_delay) => {
             tokio::select! {
               cache_result = cache_read_future => {
                 self.handle_cache_read_completed(workunit, cache_lookup_start, cache_result, local_execution_future).await
@@ -452,7 +462,7 @@ impl CommandRunner {
                 .update_cache_hit_elapsed(cache_lookup_start.elapsed());
             workunit.increment_counter(Metric::RemoteCacheSpeculationRemoteCompletedFirst, 1);
             if let Some(time_saved) = cached_response.metadata.saved_by_cache {
-                let time_saved = std::time::Duration::from(time_saved).as_millis() as u64;
+                let time_saved = Duration::from(time_saved).as_millis() as u64;
                 workunit.increment_counter(Metric::RemoteCacheTotalTimeSavedMs, time_saved);
                 workunit.record_observation(ObservationMetric::RemoteCacheTimeSavedMs, time_saved);
             }

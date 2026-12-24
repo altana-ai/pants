@@ -94,6 +94,17 @@ remote_cache_read = true
 remote_cache_write = true
 ```
 
+## Avoiding duplicate work on cache hits
+
+By default, Pants looks up a process in the remote cache and starts running it locally at the same time, then uses whichever finishes first. When the cache wins, the local work is thrown away. If your machines are short of CPU and most processes are cached, as is common in CI, give the cache a head start:
+
+```toml title="pants.ci.toml"
+[GLOBAL]
+remote_cache_speculation_delay_millis = 30000
+```
+
+A cache miss or error starts the process right away, so a long delay only costs time when the cache is slow or hung. By default a lookup includes downloading the cached content, so choose a delay longer than your largest entries take to download.
+
 ## Reference
 
 Run `pants help-advanced global` or refer to [Global options](../../../reference/global-options.mdx). Most remote execution and caching options begin with the prefix `--remote`.

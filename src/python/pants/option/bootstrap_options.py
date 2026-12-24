@@ -629,6 +629,7 @@ class ExecutionOptions:
     remote_cache_warnings: RemoteCacheWarningsBehavior
     remote_cache_rpc_concurrency: int
     remote_cache_rpc_timeout_millis: int
+    remote_cache_speculation_delay_millis: int
 
     remote_execution_address: str | None
     remote_execution_headers: dict[str, str]
@@ -679,6 +680,7 @@ class ExecutionOptions:
             remote_cache_warnings=bootstrap_options.remote_cache_warnings,
             remote_cache_rpc_concurrency=dynamic_remote_options.cache_rpc_concurrency,
             remote_cache_rpc_timeout_millis=bootstrap_options.remote_cache_rpc_timeout_millis,
+            remote_cache_speculation_delay_millis=bootstrap_options.remote_cache_speculation_delay_millis,
             # Remote execution setup.
             remote_execution_address=dynamic_remote_options.execution_address,
             remote_execution_headers=cls.with_user_agent(dynamic_remote_options.execution_headers),
@@ -775,6 +777,7 @@ DEFAULT_EXECUTION_OPTIONS = ExecutionOptions(
     remote_cache_warnings=RemoteCacheWarningsBehavior.backoff,
     remote_cache_rpc_concurrency=128,
     remote_cache_rpc_timeout_millis=1500,
+    remote_cache_speculation_delay_millis=0,
     # Remote execution setup.
     remote_execution_address=None,
     remote_execution_headers={},
@@ -1735,6 +1738,28 @@ class BootstrapOptions:
         advanced=True,
         default=DEFAULT_EXECUTION_OPTIONS.remote_cache_rpc_timeout_millis,
         help="Timeout value for remote cache RPCs in milliseconds.",
+    )
+    remote_cache_speculation_delay_millis = IntOption(
+        advanced=True,
+        default=DEFAULT_EXECUTION_OPTIONS.remote_cache_speculation_delay_millis,
+        help=softwrap(
+            """
+            How long, in milliseconds, to wait for a remote cache lookup before also starting the
+            process, so that whichever finishes first is used.
+
+            By default the process starts immediately. If the entry turns out to be cached, the
+            work done until then is thrown away, which is costly when the machine is short of CPU
+            and most processes are cached. A delay avoids that work.
+
+            A cache miss or error starts the process right away, whatever the delay. With
+            `cache_content_behavior = "fetch"` (the default), the lookup includes downloading the
+            entry's content, so the delay should exceed the time your largest entries take to
+            download. If the remote cache hangs, each process waits for the full delay.
+
+            A process that sets a longer delay of its own, such as with
+            `[jvm].nailgun_remote_cache_speculation_delay`, keeps it.
+            """
+        ),
     )
     remote_execution_address = StrOption(
         advanced=True,

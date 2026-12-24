@@ -113,6 +113,7 @@ pub struct RemotingOptions {
     pub cache_content_behavior: CacheContentBehavior,
     pub cache_rpc_concurrency: usize,
     pub cache_rpc_timeout: Duration,
+    pub cache_speculation_delay: Duration,
     pub execution_headers: BTreeMap<String, String>,
     pub execution_overall_deadline: Duration,
     pub execution_rpc_concurrency: usize,
@@ -390,6 +391,7 @@ impl Core {
                         cache_write: remote_cache_write,
                         warnings_behavior: remoting_opts.cache_warnings_behavior,
                         cache_content_behavior: remoting_opts.cache_content_behavior,
+                        speculation_delay: remoting_opts.cache_speculation_delay,
                         append_only_caches_base_path: remoting_opts
                             .append_only_caches_base_path
                             .clone(),

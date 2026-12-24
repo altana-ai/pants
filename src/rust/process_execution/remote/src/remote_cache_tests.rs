@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::TryInto;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -19,7 +19,7 @@ use tokio::time::sleep;
 use fs::{DirectoryDigest, EMPTY_DIRECTORY_DIGEST, RelativePath};
 use grpc_util::tls;
 use hashing::{Digest, EMPTY_DIGEST};
-use mock::StubCAS;
+use mock::{StubCAS, StubCASBuilder};
 use protos::pb::build::bazel::remote::execution::v2 as remexec;
 use store::{RemoteProvider, RemoteStoreOptions, Store};
 use testutil::data::{TestData, TestDirectory, TestTree};
@@ -72,6 +72,7 @@ async fn make_action_result_runner(
             cache_write: true,
             warnings_behavior: RemoteCacheWarningsBehavior::FirstOnly,
             cache_content_behavior: CacheContentBehavior::Defer,
+            speculation_delay: Duration::ZERO,
             append_only_caches_base_path: None,
         },
         RemoteStoreOptions {
@@ -289,6 +290,23 @@ async fn create_cached_runner_with_cache_write(
     cache_content_behavior: CacheContentBehavior,
     cache_write: bool,
 ) -> Box<dyn CommandRunnerTrait> {
+    create_cached_runner_with_speculation_delay(
+        local,
+        store_setup,
+        cache_content_behavior,
+        cache_write,
+        Duration::ZERO,
+    )
+    .await
+}
+
+async fn create_cached_runner_with_speculation_delay(
+    local: Box<dyn CommandRunnerTrait>,
+    store_setup: &StoreSetup,
+    cache_content_behavior: CacheContentBehavior,
+    cache_write: bool,
+    speculation_delay: Duration,
+) -> Box<dyn CommandRunnerTrait> {
     Box::new(
         crate::remote_cache::CommandRunner::from_provider_options(
             RemoteCacheRunnerOptions {
@@ -301,6 +319,7 @@ async fn create_cached_runner_with_cache_write(
                 cache_write,
                 warnings_behavior: RemoteCacheWarningsBehavior::FirstOnly,
                 cache_content_behavior,
+                speculation_delay,
                 append_only_caches_base_path: None,
             },
             RemoteStoreOptions {
@@ -1073,6 +1092,100 @@ async fn cache_read_speculation() {
     .await;
     assert_eq!(exit_code, 1);
     assert_eq!(local_call_count, 1);
+}
+
+/// Runs an immediate local process (exit code 1) against a cache whose entry has exit code 0.
+/// Returns the exit code, the number of local runs, and the elapsed time.
+async fn run_with_speculation_delays(
+    cas: StubCASBuilder,
+    cache_hit: bool,
+    runner_delay: Duration,
+    process_delay: Duration,
+) -> (i32, usize, Duration) {
+    let (_, mut workunit) = WorkunitStore::setup_for_tests();
+    let store_setup = StoreSetup::new_with_stub_cas(cas.build().await).await;
+    let (local_runner, local_runner_call_counter) = create_local_runner(1, 0);
+    let cache_runner = create_cached_runner_with_speculation_delay(
+        local_runner,
+        &store_setup,
+        CacheContentBehavior::Fetch,
+        false,
+        runner_delay,
+    )
+    .await;
+
+    let (process, action_digest) = create_process(&store_setup).await;
+    if cache_hit {
+        store_setup
+            .cas
+            .action_cache
+            .insert(action_digest, 0, EMPTY_DIGEST, EMPTY_DIGEST);
+    }
+
+    let start = Instant::now();
+    let result = cache_runner
+        .run(
+            Context::default(),
+            &mut workunit,
+            process.remote_cache_speculation_delay(process_delay),
+        )
+        .await
+        .unwrap();
+    (
+        result.exit_code,
+        local_runner_call_counter.load(Ordering::SeqCst),
+        start.elapsed(),
+    )
+}
+
+const LONG_SPECULATION_DELAY: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn speculation_delay_hit_avoids_local_run() {
+    let slow_lookup = || StubCAS::builder().ac_read_delay(Duration::from_millis(200));
+
+    let (exit_code, local_runs, _) =
+        run_with_speculation_delays(slow_lookup(), true, LONG_SPECULATION_DELAY, Duration::ZERO)
+            .await;
+    assert_eq!((exit_code, local_runs), (0, 0));
+
+    let (exit_code, local_runs, _) =
+        run_with_speculation_delays(slow_lookup(), true, Duration::ZERO, Duration::ZERO).await;
+    assert_eq!((exit_code, local_runs), (1, 1));
+}
+
+#[tokio::test]
+async fn speculation_delay_miss_or_error_runs_locally_at_once() {
+    for cas in [StubCAS::builder(), StubCAS::builder().ac_always_errors()] {
+        let (exit_code, local_runs, elapsed) =
+            run_with_speculation_delays(cas, false, LONG_SPECULATION_DELAY, Duration::ZERO).await;
+        assert_eq!((exit_code, local_runs), (1, 1));
+        assert!(elapsed < LONG_SPECULATION_DELAY / 2, "took {elapsed:?}");
+    }
+}
+
+#[tokio::test]
+async fn speculation_delay_bounds_wait_for_slow_cache() {
+    let delay = Duration::from_millis(200);
+    let slow_lookup = StubCAS::builder().ac_read_delay(CACHE_READ_TIMEOUT / 2);
+
+    let (exit_code, local_runs, elapsed) =
+        run_with_speculation_delays(slow_lookup, true, delay, Duration::ZERO).await;
+    assert_eq!((exit_code, local_runs), (1, 1));
+    assert!(elapsed >= delay, "took {elapsed:?}");
+}
+
+#[tokio::test]
+async fn speculation_delay_uses_longer_of_runner_and_process() {
+    for (runner_delay, process_delay) in [
+        (Duration::from_millis(1), LONG_SPECULATION_DELAY),
+        (LONG_SPECULATION_DELAY, Duration::from_millis(1)),
+    ] {
+        let slow_lookup = StubCAS::builder().ac_read_delay(Duration::from_millis(200));
+        let (exit_code, local_runs, _) =
+            run_with_speculation_delays(slow_lookup, true, runner_delay, process_delay).await;
+        assert_eq!((exit_code, local_runs), (0, 0));
+    }
 }
 
 #[tokio::test]

@@ -228,6 +228,7 @@ async fn main() -> Result<(), String> {
                             warnings_behavior:
                                 remote::remote_cache::RemoteCacheWarningsBehavior::Backoff,
                             cache_content_behavior: CacheContentBehavior::Defer,
+                            speculation_delay: Duration::ZERO,
                             append_only_caches_base_path: args
                                 .named_cache_path
                                 .map(|p| p.to_string_lossy().to_string()),

@@ -372,6 +372,36 @@ def test_remote_cache_roundtrips_file_and_directory_outputs() -> None:
     assert metrics2["remote_cache_requests_cached"] == 1
 
 
+def test_remote_cache_speculation_delay_option() -> None:
+    executor = PyExecutor(core_threads=2, max_threads=4)
+    cas = PyStubCAS.builder().build(executor)
+
+    def run() -> dict[str, int]:
+        rule_runner = RuleRunner(
+            rules=[QueryRule(ProcessResult, [Process])],
+            isolated_local_store=True,
+            bootstrap_args=[
+                "--no-local-cache",
+                "--remote-cache-speculation-delay-millis=60000",
+                *remote_cache_args(cas.address),
+            ],
+        )
+        rule_runner.request(
+            ProcessResult, [Process(["/bin/echo", "hello"], description="Say hello")]
+        )
+        # Wait for any async cache writes to complete.
+        time.sleep(1)
+        return rule_runner.scheduler.get_metrics()
+
+    metrics1 = run()
+    assert metrics1["remote_cache_requests_uncached"] == 1
+    assert metrics1["local_execution_requests"] == 1
+
+    metrics2 = run()
+    assert metrics2["remote_cache_requests_cached"] == 1
+    assert "local_execution_requests" not in metrics2
+
+
 @pytest.mark.skip(reason="Flaky test which needs to be reevaluated.")
 @pytest.mark.no_error_if_skipped
 def test_remote_cache_workunits() -> None:
